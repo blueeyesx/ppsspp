@@ -199,6 +199,21 @@ jobs:
           $f = "C:\PPSSPP\Qt\Settings.pri"
           (Get-Content $f -Raw) -replace '-std=c\+\+11', '-std=gnu++0x' | Set-Content $f
 
+      - name: Ubah makro variadic untuk cpp.exe lama
+        run: |
+          @'
+          import re, pathlib, sys
+          pat = re.compile(r'^([ \t]*#[ \t]*define[ \t]+\w+\([^)\n]*?)(?<![\w])\.\.\.[ \t]*\)((?:[^\n]*\\\r?\n)*[^\n]*)', re.M)
+          n = 0
+          for d in ("Common", "Core", "GPU", "UI", "native"):
+              for p in pathlib.Path(r'C:\PPSSPP', d).rglob("*"):
+                  if p.suffix not in (".h", ".cpp", ".c"): continue
+                  s = p.read_bytes().decode("latin-1")
+                  new, k = pat.subn(lambda m: m[1] + "va_args...)" + m[2].replace("__VA_ARGS__", "va_args"), s)
+                  if k: p.write_bytes(new.encode("latin-1")); n += k
+          print(n, "makro diubah")
+          '@ | python -
+
       - name: Build dan kemas SIS
         run: |
           $sdkDir = "C:\QtSDK\Symbian\SDKs\Symbian3Qt474"
