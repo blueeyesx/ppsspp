@@ -1,0 +1,245 @@
+name: Build PPSSPP 0.9.9 (Symbian Anna)
+
+on:
+  workflow_dispatch:
+
+env:
+  QTSDK_URL: https://github.com/blueeyesx/SDK-Symbian-3-Anna-And-Belle/releases/download/qtsdk-offline-v1.2.1-win-x86/QtSdk-offline-win-x86-v1.2.1.exe
+  GCCE_URL: https://github.com/blueeyesx/SDK-Symbian-3-Anna-And-Belle/releases/download/gcce4.6.3/arm-2012.03-42-arm-none-symbianelf-i686-mingw32.1.tar.bz2
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Ambil source PPSSPP v0.9.9
+        run: |
+          git config --global url."https://github.com/".insteadOf git://github.com/
+          git config --global core.autocrlf false
+          git clone --depth 1 --branch v0.9.9 https://github.com/hrydgard/ppsspp.git C:\PPSSPP
+          git -C C:\PPSSPP submodule update --init --recursive native ffmpeg lang
+          if ($LASTEXITCODE -ne 0) { throw "submodule gagal" }
+
+      - name: Cache Qt SDK
+        id: cache-qtsdk
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\QtSDK
+          key: qtsdk-1.2.1-symbian3-win-v2
+
+      - name: Cache GCCE
+        id: cache-gcce
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\gcce
+          key: gcce-4.6.3-arm-2012.03-win-v1
+
+      - name: Download and extract Qt SDK 1.2.1 natively
+        if: steps.cache-qtsdk.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "$env:RUNNER_TEMP\QtSdk-offline-win-x86-v1.2.1.exe"
+          $dest = "C:\QtSDK"
+          $sdkDir = "$dest\Symbian\SDKs\Symbian3Qt474"
+          $carveDir = "$env:RUNNER_TEMP\carve"
+
+          Write-Host "=== Mengunduh Qt SDK 1.2.1 ==="
+          Invoke-WebRequest -Uri $env:QTSDK_URL -OutFile $installer
+
+          New-Item -ItemType Directory -Force -Path $dest, $carveDir, $sdkDir | Out-Null
+
+          Write-Host "=== Mengekstrak payload 7z dari installer ==="
+          @'
+          import sys, mmap, struct, zlib, subprocess, os
+
+          installer, dest, work = sys.argv[1], sys.argv[2], sys.argv[3]
+          SIG = b'7z\xbc\xaf\x27\x1c'
+          with open(installer, 'rb') as f:
+              mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+              pos, found = 0, []
+              while True:
+                  i = mm.find(SIG, pos)
+                  if i < 0:
+                      break
+                  pos = i + 1
+                  hdr = mm[i+12:i+32]
+                  if len(hdr) < 20:
+                      continue
+                  if (zlib.crc32(hdr) & 0xffffffff) != struct.unpack('<I', mm[i+8:i+12])[0]:
+                      continue
+                  off, size = struct.unpack('<QQ', hdr[:16])
+                  total = 32 + off + size
+                  if i + total > len(mm):
+                      continue
+                  found.append((i, total))
+              print('Arsip 7z ditemukan:', len(found))
+              for n, (i, total) in enumerate(found):
+                  p = os.path.join(work, f'{n:03d}.7z')
+                  with open(p, 'wb') as o:
+                      o.write(mm[i:i+total])
+                  subprocess.run(['7z', 'x', '-y', '-o' + dest, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  os.remove(p)
+              mm.close()
+          '@ | python - $installer $dest $carveDir
+
+          Write-Host "=== Menyusun Symbian3Qt474 SDK dan tools ==="
+          $sdkArchives = @(
+            "symbian3.7z",
+            "rvct40_compsupp_s3_ps1.7z",
+            "qt474_symbian.7z",
+            "qt474_symbian_patch.7z",
+            "common-symbian-anna-gcce.7z",
+            "imports-symbian-components-anna-gcce.7z",
+            "imports-symbian-extras-anna-gcce.7z",
+            "imports-symbian-symbian-anna-gcce.7z",
+            "symbian3_mobility_121.7z",
+            "symbian3_nativeapis.7z",
+            "Symbian3Qt474_ovinotifications_110.7z",
+            "qmake_path_patcher_sbsv2.7z"
+          )
+
+          foreach ($name in $sdkArchives) {
+            $arc = Get-ChildItem -Path $dest -Recurse -File -Filter $name -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($arc) {
+              Write-Host "Extract SDK: $name"
+              & 7z x -y "-o$sdkDir" $arc.FullName | Out-Null
+              Remove-Item $arc.FullName -Force
+            }
+          }
+
+          foreach ($toolBase in @("$dest\Symbian\tools", "$dest\mingw")) {
+            if (Test-Path $toolBase) {
+              Get-ChildItem -Path $toolBase -Recurse -File -Filter *.7z | ForEach-Object {
+                Write-Host "Extract tool: $($_.Name)"
+                & 7z x -y "-o$($_.DirectoryName)" $_.FullName | Out-Null
+                Remove-Item $_.FullName -Force
+              }
+            }
+          }
+
+          # Bersihkan sisa arsip SDK lama agar cache ringkas
+          Get-ChildItem -Path "$dest\Symbian" -Recurse -File -Filter *.7z -ErrorAction SilentlyContinue | Remove-Item -Force
+          Remove-Item $installer -Force -ErrorAction SilentlyContinue
+
+      - name: Save Qt SDK cache (segera setelah ekstraksi)
+        if: steps.cache-qtsdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\QtSDK
+          key: qtsdk-1.2.1-symbian3-win-v2
+
+      - name: Configure Qt Symbian SDK junctions and tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sdkDir = "C:\QtSDK\Symbian\SDKs\Symbian3Qt474"
+          $qmake = Get-ChildItem -Path $sdkDir -Recurse -File -Filter qmake.exe | Select-Object -First 1
+          if (-not $qmake) { throw "qmake.exe tidak ditemukan di $sdkDir" }
+
+          # Tulis qt.conf di samping qmake.exe
+          @"
+          [Paths]
+          Prefix = C:/QtSDK/Symbian/SDKs/Symbian3Qt474
+          "@ | Set-Content -Path (Join-Path $qmake.DirectoryName "qt.conf") -Encoding ASCII
+
+          # Buat Junction folder agar mkspecs dan header Qt terbaca oleh abld
+          $qtLink = Join-Path $sdkDir "epoc32\tools\qt"
+          if (-not (Test-Path $qtLink)) {
+            New-Item -ItemType Junction -Path $qtLink -Target $sdkDir | Out-Null
+          }
+
+          $mwLink = Join-Path $sdkDir "epoc32\include\mw"
+          $incDir = Join-Path $sdkDir "include"
+          if (Test-Path $incDir) {
+            if (Test-Path $mwLink) {
+              $item = Get-Item $mwLink -Force
+              if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                Copy-Item -Path "$mwLink\*" -Destination $incDir -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -Path $mwLink -Recurse -Force
+              }
+            }
+            if (-not (Test-Path $mwLink)) {
+              New-Item -ItemType Junction -Path $mwLink -Target $incDir | Out-Null
+            }
+          }
+
+          # Salin moc, uic, rcc, lrelease ke epoc32\tools jika belum ada
+          $epocTools = Join-Path $sdkDir "epoc32\tools"
+          $sdkBin = Join-Path $sdkDir "bin"
+          foreach ($tool in @("moc.exe", "uic.exe", "rcc.exe", "lrelease.exe")) {
+            $dstTool = Join-Path $epocTools $tool
+            $srcTool = Join-Path $sdkBin $tool
+            if (-not (Test-Path $dstTool) -and (Test-Path $srcTool)) {
+              Copy-Item $srcTool $dstTool -Force
+            }
+          }
+
+      - name: Download and extract GCCE 4.6.3
+        if: steps.cache-gcce.outputs.cache-hit != 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = "$env:RUNNER_TEMP\gcce.tar.bz2"
+          Invoke-WebRequest -Uri $env:GCCE_URL -OutFile $archive
+          New-Item -ItemType Directory -Force -Path "C:\gcce" | Out-Null
+          tar -xjf $archive -C "C:\gcce"
+          Remove-Item $archive -Force
+
+      - name: Save GCCE cache (segera setelah ekstraksi)
+        if: steps.cache-gcce.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\gcce
+          key: gcce-4.6.3-arm-2012.03-win-v1
+
+      - name: Sesuaikan source untuk GCC 4.6
+        run: |
+          $f = "C:\PPSSPP\Qt\Settings.pri"
+          (Get-Content $f -Raw) -replace '-std=c\+\+11', '-std=gnu++0x' | Set-Content $f
+
+      - name: Build dan kemas SIS
+        run: |
+          $sdkDir = "C:\QtSDK\Symbian\SDKs\Symbian3Qt474"
+          $gcceBin = (Get-ChildItem C:\gcce -Recurse -File -Filter arm-none-symbianelf-gcc.exe | Select-Object -First 1).DirectoryName
+          $cppDir = (Get-ChildItem "$sdkDir\epoc32\gcc" -Recurse -File -Filter cpp.exe | Where-Object { $_.FullName -match '\\gcc\\bin\\' } | Select-Object -First 1).DirectoryName
+          $clean = ($env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch 'Strawberry|mingw|Git\\usr\\bin' }) -join ';'
+          $env:EPOCROOT = "\QtSDK\Symbian\SDKs\Symbian3Qt474\"
+          $env:PATH = "$cppDir;$sdkDir\bin;$sdkDir\epoc32\tools;C:\QtSDK\Symbian\tools\perl\bin;$gcceBin;C:\QtSDK\mingw\bin;$clean"
+
+          foreach ($cfg in @("urel", "udeb")) {
+            $lib = "$sdkDir\epoc32\release\armv5\$cfg"
+            New-Item -ItemType Directory -Force -Path $lib | Out-Null
+            Copy-Item C:\PPSSPP\ffmpeg\symbian\armv6\lib\* $lib -Force
+          }
+
+          Set-Location C:\PPSSPP\Qt
+          qmake -r -spec symbian-abld PPSSPPQt.pro 2>&1 | Tee-Object C:\build.log
+          if ($LASTEXITCODE -ne 0) { throw "qmake gagal" }
+
+          # SDK Anna tidak mengenal platform ARMV6
+          Get-ChildItem C:\PPSSPP -Recurse -File -Filter "bld.inf*" | ForEach-Object {
+            (Get-Content $_.FullName) | ForEach-Object { ($_ -replace '(?i)\bARMV6\b\s*', '').TrimEnd() } | Set-Content $_.FullName -Encoding ASCII
+          }
+
+          mingw32-make release-gcce 2>&1 | Tee-Object C:\build.log -Append
+          if ($LASTEXITCODE -ne 0) { throw "kompilasi gagal, lihat build.log" }
+          if (-not (Test-Path "$sdkDir\epoc32\release\gcce\urel\PPSSPPQt.exe")) { throw "PPSSPPQt.exe tidak terbentuk, lihat build.log" }
+
+          mingw32-make sis 2>&1 | Tee-Object C:\build.log -Append
+          New-Item -ItemType Directory -Force -Path "$env:GITHUB_WORKSPACE\dist" | Out-Null
+          $sis = Get-ChildItem C:\PPSSPP\Qt -Recurse -File -Include *.sis, *.sisx
+          if (-not $sis) { throw "SIS tidak terbentuk, lihat build.log" }
+          $sis | Copy-Item -Destination "$env:GITHUB_WORKSPACE\dist" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PPSSPP-0.9.9-Anna-SIS
+          path: dist/*
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: C:\build.log
