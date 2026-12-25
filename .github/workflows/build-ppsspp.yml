@@ -205,7 +205,7 @@ jobs:
           import re, pathlib, sys
           pat = re.compile(r'^([ \t]*#[ \t]*define[ \t]+\w+\([^)\n]*?)(?<![\w])\.\.\.[ \t]*\)((?:[^\n]*\\\r?\n)*[^\n]*)', re.M)
           n = 0
-          for d in ("Common", "Core", "GPU", "UI", "native"):
+          for d in ("Common", "Core", "GPU", "UI", "native", "ffmpeg/symbian/armv6/include"):
               for p in pathlib.Path(r'C:\PPSSPP', d).rglob("*"):
                   if p.suffix not in (".h", ".cpp", ".c"): continue
                   s = p.read_bytes().decode("latin-1")
@@ -257,4 +257,7 @@ jobs:
         if: always()
         with:
           name: build-log
-          path: C:\build.log
+          path: |
+            C:\build.log
+            C:\PPSSPP\Qt\*.mmp
+            C:\QtSDK\Symbian\SDKs\Symbian3Qt474\epoc32\build\PPSSPP\Qt\NATIVE_LIB\GCCE\NATIVE_LIB.GCCE
