@@ -1,0 +1,27 @@
+name: Ambil source PPSSPP 0.9.9
+on: workflow_dispatch
+
+jobs:
+  ambil:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone tag v0.9.9 dan submodule
+        run: |
+          # .gitmodules lama bisa memakai git:// yang sudah dimatikan GitHub
+          git config --global url."https://github.com/".insteadOf git://github.com/
+          git clone --branch v0.9.9 https://github.com/hrydgard/ppsspp.git
+          cd ppsspp
+          cat .gitmodules
+          git submodule update --init --recursive native ffmpeg lang
+
+      - name: Kemas
+        run: |
+          cd ppsspp
+          paths="native lang"
+          if [ -d ffmpeg/symbian ]; then paths="$paths ffmpeg/symbian"; else paths="$paths ffmpeg"; fi
+          zip -qr ../submodule.zip $paths -x '*/.git/*' '*/.git'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ppsspp-0.9.9-submodule
+          path: submodule.zip
